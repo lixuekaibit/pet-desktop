@@ -3,6 +3,11 @@ import { PetStateMachine } from './stateMachine.js';
 import { CameraEmotionBridge } from './emotionBridge.js';
 import { TaskRunner } from './taskRunner.js';
 import { HoverGestureController } from './gestureRecognizer.js';
+import {
+  DEFAULT_GESTURE_ANIMATION,
+  GESTURE_TASK_MAPPINGS,
+  getGestureMappingByCommand,
+} from '../config/gestureMappings.js';
 
 const stage = document.getElementById('stage');
 const gestureTrail = document.getElementById('gesture-trail');
@@ -94,59 +99,58 @@ async function bootstrap() {
   });
 
   const isBenchmark = Boolean(info.isBenchmark || window.petAPI.isBenchmark);
-  let geminiSummoning = false;
-  let chromeOpening = false;
+  let gestureTaskRunning = false;
 
-  async function playLanternSummonAnimation(source) {
+  const gestureTaskExecutors = {
+    'summon-gemini': () => window.petAPI.summonGeminiAtScythe(),
+    'open-chrome': () => window.petAPI.openChrome(),
+  };
+
+  async function playGestureSummonAnimation(animationConfig = DEFAULT_GESTURE_ANIMATION) {
     hideBubble();
     taskPanel.classList.add('hidden');
 
+    const cfg = { ...DEFAULT_GESTURE_ANIMATION, ...animationConfig };
     const videoDurationMs =
       scene.taskVideoEl && Number.isFinite(scene.taskVideoEl.duration) && scene.taskVideoEl.duration > 0
         ? Math.round(scene.taskVideoEl.duration * 1000)
-        : 3920;
+        : cfg.fallbackDurationMs;
 
     if (stateMachine.activeTasks.size === 0) {
-      stateMachine.setExpression('task_lantern', {
-        priority: 95,
-        source,
+      stateMachine.setExpression(cfg.expression, {
+        priority: cfg.priority,
+        source: cfg.source || 'gesture_summon',
         durationMs: videoDurationMs,
       });
     }
 
-    const summonDelayMs = Math.max(0, videoDurationMs - 1000);
+    const summonDelayMs = Math.max(0, videoDurationMs - cfg.leadTimeMs);
     await new Promise((resolve) => setTimeout(resolve, summonDelayMs));
   }
 
-  async function triggerOpenChrome() {
-    if (chromeOpening || geminiSummoning) return;
-    chromeOpening = true;
+  async function executeGestureTask(mapping) {
+    if (!mapping || gestureTaskRunning) return;
+    const executor = gestureTaskExecutors[mapping.taskId];
+    if (!executor) {
+      console.warn('[GestureTask]', `未找到任务执行器: ${mapping.taskId}`);
+      return;
+    }
+
+    gestureTaskRunning = true;
     try {
-      await playLanternSummonAnimation('chrome_summon');
-      const res = await window.petAPI.openChrome();
+      await playGestureSummonAnimation(mapping.animation);
+      const res = await executor();
       hideBubble();
       if (!res || !res.ok) {
-        console.warn('[OpenChrome]', (res && res.message) || '打开 Chrome 失败');
+        console.warn(`[GestureTask:${mapping.taskId}]`, (res && res.message) || `${mapping.label}失败`);
       }
     } catch (err) {
-      console.warn('[OpenChrome]', err && err.message ? err.message : '打开 Chrome 失败');
+      console.warn(
+        `[GestureTask:${mapping.taskId}]`,
+        err && err.message ? err.message : `${mapping.label}失败`
+      );
     } finally {
-      chromeOpening = false;
-    }
-  }
-
-  async function triggerGeminiAtScythe() {
-    if (geminiSummoning || chromeOpening) return;
-    geminiSummoning = true;
-    try {
-      await playLanternSummonAnimation('gemini_summon');
-      const res = await window.petAPI.summonGeminiAtScythe();
-      hideBubble();
-      if (!res || !res.ok) {
-        console.warn('[GeminiSummon]', (res && res.message) || '呼出 Gemini 面板失败');
-      }
-    } finally {
-      geminiSummoning = false;
+      gestureTaskRunning = false;
     }
   }
 
@@ -154,12 +158,11 @@ async function bootstrap() {
     canvas: gestureTrail,
     cooldownMs: 2200,
   });
-  gestureController.registerGesture('circle', () => {
-    triggerGeminiAtScythe();
-  });
-  gestureController.registerGesture('triangle', () => {
-    triggerOpenChrome();
-  });
+  for (const mapping of GESTURE_TASK_MAPPINGS) {
+    gestureController.registerGesture(mapping.gesture, () => {
+      executeGestureTask(mapping);
+    });
+  }
 
   // Global mouse tracking (from Electron main process)
   let clickThroughEnabled = true;
@@ -361,14 +364,15 @@ async function bootstrap() {
         window.petAPI.setIgnoreMouseEvents(false);
         ignoringMouse = false;
       }
-    } else if (command === 'summon-gemini') {
-      triggerGeminiAtScythe();
-    } else if (command === 'open-chrome') {
-      triggerOpenChrome();
     } else if (command === 'set-hover-gesture') {
       gestureController.setEnabled(Boolean(payload.enabled));
     } else if (command === 'set-click-through') {
       clickThroughEnabled = Boolean(payload.enabled);
+    } else {
+      const mapping = getGestureMappingByCommand(command);
+      if (mapping) {
+        executeGestureTask(mapping);
+      }
     }
   });
 

@@ -8,6 +8,12 @@ import {
   detectTriangleInBuffer,
   HoverGestureController,
 } from '../src/renderer/gestureRecognizer.js';
+import {
+  DEFAULT_GESTURE_ANIMATION,
+  GESTURE_TASK_MAPPINGS,
+  getGestureMapping,
+  getGestureMappingByCommand,
+} from '../src/config/gestureMappings.js';
 
 const require = createRequire(import.meta.url);
 const { CHROME_BUNDLE_ID, buildChromeAppleScript } = require('../src/main/chromeBridge.cjs');
@@ -293,6 +299,28 @@ test('chromeBridge exports CHROME_BUNDLE_ID and valid AppleScript', () => {
   assert.ok(script.includes('com.google.Chrome'));
   assert.ok(script.includes('reopen'));
   assert.ok(script.includes('activate'));
+});
+
+// --- 4. gestureMappings.js ---
+
+test('gestureMappings enforces lantern summon animation on all mapped gestures', () => {
+  assert.equal(DEFAULT_GESTURE_ANIMATION.expression, 'task_lantern');
+  assert.equal(DEFAULT_GESTURE_ANIMATION.priority, 95);
+  assert.ok(GESTURE_TASK_MAPPINGS.length >= 2);
+
+  for (const mapping of GESTURE_TASK_MAPPINGS) {
+    assert.equal(mapping.animation.expression, 'task_lantern');
+    assert.equal(mapping.animation.priority, 95);
+    assert.equal(mapping.animation.leadTimeMs, 1000);
+  }
+
+  const circle = getGestureMapping('circle');
+  assert.equal(circle?.taskId, 'summon-gemini');
+  assert.equal(getGestureMappingByCommand('summon-gemini')?.gesture, 'circle');
+
+  const triangle = getGestureMapping('triangle');
+  assert.equal(triangle?.taskId, 'open-chrome');
+  assert.equal(getGestureMappingByCommand('open-chrome')?.gesture, 'triangle');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
