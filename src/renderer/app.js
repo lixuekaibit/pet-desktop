@@ -97,14 +97,35 @@ async function bootstrap() {
   let geminiSummoning = false;
   let chromeOpening = false;
 
+  async function playLanternSummonAnimation(source) {
+    hideBubble();
+    taskPanel.classList.add('hidden');
+
+    const videoDurationMs =
+      scene.taskVideoEl && Number.isFinite(scene.taskVideoEl.duration) && scene.taskVideoEl.duration > 0
+        ? Math.round(scene.taskVideoEl.duration * 1000)
+        : 3920;
+
+    if (stateMachine.activeTasks.size === 0) {
+      stateMachine.setExpression('task_lantern', {
+        priority: 95,
+        source,
+        durationMs: videoDurationMs,
+      });
+    }
+
+    const summonDelayMs = Math.max(0, videoDurationMs - 1000);
+    await new Promise((resolve) => setTimeout(resolve, summonDelayMs));
+  }
+
   async function triggerOpenChrome() {
-    if (chromeOpening) return;
+    if (chromeOpening || geminiSummoning) return;
     chromeOpening = true;
     try {
+      await playLanternSummonAnimation('chrome_summon');
       const res = await window.petAPI.openChrome();
-      if (res && res.ok) {
-        if (res.message) showBubble(res.message, 2000);
-      } else {
+      hideBubble();
+      if (!res || !res.ok) {
         console.warn('[OpenChrome]', (res && res.message) || '打开 Chrome 失败');
       }
     } catch (err) {
@@ -115,28 +136,10 @@ async function bootstrap() {
   }
 
   async function triggerGeminiAtScythe() {
-    if (geminiSummoning) return;
+    if (geminiSummoning || chromeOpening) return;
     geminiSummoning = true;
     try {
-      hideBubble();
-      taskPanel.classList.add('hidden');
-
-      const videoDurationMs =
-        scene.taskVideoEl && Number.isFinite(scene.taskVideoEl.duration) && scene.taskVideoEl.duration > 0
-          ? Math.round(scene.taskVideoEl.duration * 1000)
-          : 3920;
-
-      if (stateMachine.activeTasks.size === 0) {
-        stateMachine.setExpression('task_lantern', {
-          priority: 95,
-          source: 'gemini_summon',
-          durationMs: videoDurationMs,
-        });
-      }
-
-      const summonDelayMs = Math.max(0, videoDurationMs - 1000);
-      await new Promise((resolve) => setTimeout(resolve, summonDelayMs));
-
+      await playLanternSummonAnimation('gemini_summon');
       const res = await window.petAPI.summonGeminiAtScythe();
       hideBubble();
       if (!res || !res.ok) {
