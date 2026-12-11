@@ -101,6 +101,16 @@ export class PetStateMachine {
     return true;
   }
 
+  handleHoverWake() {
+    if (this.activeTasks.size > 0 || this.state !== 'rest') {
+      return false;
+    }
+    this.lastActivityAt = performance.now();
+    this.pokeTimestamps = [];
+    this._transition('stretch', 50, 'hover_wake', DEFAULT_DURATIONS.stretch);
+    return true;
+  }
+
   handlePoke() {
     const now = performance.now();
     if (this.activeTasks.size > 0) {

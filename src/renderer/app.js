@@ -95,6 +95,24 @@ async function bootstrap() {
 
   const isBenchmark = Boolean(info.isBenchmark || window.petAPI.isBenchmark);
   let geminiSummoning = false;
+  let chromeOpening = false;
+
+  async function triggerOpenChrome() {
+    if (chromeOpening) return;
+    chromeOpening = true;
+    try {
+      const res = await window.petAPI.openChrome();
+      if (res && res.ok) {
+        if (res.message) showBubble(res.message, 2000);
+      } else {
+        console.warn('[OpenChrome]', (res && res.message) || '打开 Chrome 失败');
+      }
+    } catch (err) {
+      console.warn('[OpenChrome]', err && err.message ? err.message : '打开 Chrome 失败');
+    } finally {
+      chromeOpening = false;
+    }
+  }
 
   async function triggerGeminiAtScythe() {
     if (geminiSummoning) return;
@@ -136,11 +154,15 @@ async function bootstrap() {
   gestureController.registerGesture('circle', () => {
     triggerGeminiAtScythe();
   });
+  gestureController.registerGesture('triangle', () => {
+    triggerOpenChrome();
+  });
 
   // Global mouse tracking (from Electron main process)
   let clickThroughEnabled = true;
   let lastHitCheck = 0;
   let ignoringMouse = false;
+  let wasInsideAssistant = false;
   let isDragging = false;
   let dragStartScreenX = 0;
   let dragStartScreenY = 0;
@@ -152,15 +174,23 @@ async function bootstrap() {
   window.petAPI.onCursorMove((pos) => {
     scene.setGlobalCursor(pos);
 
-    if (!isDragging && !isOverlayOpen() && !isBenchmark) {
+    const overlayOpen = isOverlayOpen();
+    if (!isDragging && !overlayOpen && !isBenchmark) {
       gestureController.feedGlobalCursor(pos, performance.now());
     }
 
-    if (isDragging || isOverlayOpen() || !clickThroughEnabled) {
+    if (isDragging || overlayOpen || !clickThroughEnabled) {
       if (ignoringMouse) {
         ignoringMouse = false;
         window.petAPI.setIgnoreMouseEvents(false);
       }
+    }
+
+    const localX = pos.screenX - pos.winX;
+    const localY = pos.screenY - pos.winY;
+    const insideWin = localX >= 0 && localY >= 0 && localX <= pos.winW && localY <= pos.winH;
+    if (!insideWin) {
+      wasInsideAssistant = false;
       return;
     }
 
@@ -168,16 +198,18 @@ async function bootstrap() {
     if (now - lastHitCheck < 32) return;
     lastHitCheck = now;
 
-    const localX = pos.screenX - pos.winX;
-    const localY = pos.screenY - pos.winY;
-    const insideWin = localX >= 0 && localY >= 0 && localX <= pos.winW && localY <= pos.winH;
-    if (!insideWin) return;
-
     const hit = scene.hitTest(localX, localY, pos.winW, pos.winH);
-    const shouldIgnore = !hit;
-    if (shouldIgnore !== ignoringMouse) {
-      ignoringMouse = shouldIgnore;
-      window.petAPI.setIgnoreMouseEvents(shouldIgnore);
+    if (hit && !wasInsideAssistant && !isBenchmark && !isDragging && !overlayOpen) {
+      stateMachine.handleHoverWake();
+    }
+    wasInsideAssistant = hit;
+
+    if (!isDragging && !overlayOpen && clickThroughEnabled) {
+      const shouldIgnore = !hit;
+      if (shouldIgnore !== ignoringMouse) {
+        ignoringMouse = shouldIgnore;
+        window.petAPI.setIgnoreMouseEvents(shouldIgnore);
+      }
     }
   });
 
@@ -328,6 +360,8 @@ async function bootstrap() {
       }
     } else if (command === 'summon-gemini') {
       triggerGeminiAtScythe();
+    } else if (command === 'open-chrome') {
+      triggerOpenChrome();
     } else if (command === 'set-hover-gesture') {
       gestureController.setEnabled(Boolean(payload.enabled));
     } else if (command === 'set-click-through') {

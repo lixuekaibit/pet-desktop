@@ -12,6 +12,7 @@ const {
 } = require('electron');
 const { createLocalServer } = require('./server.cjs');
 const { summonGeminiAtScythe } = require('./geminiBridge.cjs');
+const { openOrShowChrome } = require('./chromeBridge.cjs');
 
 const IS_BENCHMARK = process.env.PET_BENCHMARK === '1';
 
@@ -64,6 +65,7 @@ function buildMenuTemplate() {
   return [
     { label: '下达任务 (Cmd+Shift+P)', click: () => sendCommand('toggle-task-panel') },
     { label: '在镰刀处打开 Gemini 面板', click: () => sendCommand('summon-gemini') },
+    { label: '打开 / 展示 Chrome', click: () => sendCommand('open-chrome') },
     { label: '演示把玩灯笼任务', click: () => sendCommand('demo-task') },
     { type: 'separator' },
     {
@@ -89,7 +91,7 @@ function buildMenuTemplate() {
     { type: 'separator' },
     { label: '调试与摄像头模拟面板', click: () => sendCommand('toggle-debug') },
     {
-      label: '悬停画圆手势',
+      label: '悬停手势 (画圆/画三角)',
       type: 'checkbox',
       checked: hoverGestureEnabled,
       click: (item) => {
@@ -237,6 +239,8 @@ ipcMain.handle('summon-gemini-at-scythe', async () => {
     workArea: display.workArea,
   });
 });
+
+ipcMain.handle('open-chrome', async () => openOrShowChrome());
 
 ipcMain.handle('get-memory-info', () => {
   const mem = process.memoryUsage();
