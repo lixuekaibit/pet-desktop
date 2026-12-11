@@ -349,13 +349,22 @@ test('classifyAgyEntry detects user title, approval triggers, and completion', (
   assert.equal(userEntry?.kind, 'user_input');
   assert.equal(userEntry?.title, '帮我重构监控模块');
 
-  const bypassApproval = classifyAgyEntry({
+  // BypassSandbox alone in transcript.jsonl does not prove an approval prompt is shown (may be auto-approved)
+  const bypassCommand = classifyAgyEntry({
     step_index: 3,
     type: 'PLANNER_RESPONSE',
     status: 'DONE',
     tool_calls: [{ name: 'run_command', args: { CommandLine: '"git checkout -b x"', BypassSandbox: 'true' } }],
   });
-  assert.equal(bypassApproval?.eventType, 'approval_required');
+  assert.equal(bypassCommand, null);
+
+  const waitingStatus = classifyAgyEntry({
+    step_index: 3,
+    type: 'GENERIC',
+    status: 'AWAITING_APPROVAL',
+    content: '等待确认执行命令',
+  });
+  assert.equal(waitingStatus?.eventType, 'approval_required');
 
   const askApproval = classifyAgyEntry({
     step_index: 4,
@@ -381,6 +390,10 @@ test('classifyAgyEntry detects user title, approval triggers, and completion', (
   });
   assert.equal(completed?.eventType, 'completed');
   assert.ok(completed?.summary.includes('所有改动已完成'));
+
+  // Past-tense APPROVED / CONFIRMED statuses must NOT falsely trigger approval_required
+  assert.equal(classifyAgyEntry({ step_index: 7, type: 'GENERIC', status: 'APPROVED', content: 'ok' }), null);
+  assert.equal(classifyAgyEntry({ step_index: 8, type: 'GENERIC', status: 'CONFIRMED', content: 'ok' }), null);
 });
 
 test('classifyGeminiCliSession distinguishes running, approval_required, and completed', () => {
@@ -455,6 +468,7 @@ test('AgentMonitor primes without spam, watches AGY & Gemini CLI updates, and de
       agyBrainDirs: [agyBrain],
       geminiTmpDir: geminiTmp,
       cooldownMs: 3000,
+      approvalGraceMs: 3500,
       nowFn: () => fakeNow,
       onAlert: (alert) => alerts.push(alert),
     });
@@ -463,16 +477,35 @@ test('AgentMonitor primes without spam, watches AGY & Gemini CLI updates, and de
     monitor.scan({ prime: true });
     assert.equal(alerts.length, 0);
 
-    // Append new AGY approval request
+    // BypassSandbox run_command in transcript must NOT falsely trigger approval_required
     fs.appendFileSync(
       agyLog,
       JSON.stringify({
         step_index: 2,
         type: 'PLANNER_RESPONSE',
         status: 'DONE',
-        tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm publish"', BypassSandbox: 'true' } }],
+        tool_calls: [{ name: 'run_command', args: { CommandLine: '"git status"', BypassSandbox: 'true' } }],
       }) + '\n'
     );
+    monitor.scan({ prime: false });
+    fakeNow += 5000;
+    monitor.scan({ prime: false });
+    assert.equal(alerts.length, 0);
+
+    // Genuinely blocked RequestFeedback plan (no subsequent step after grace window) MUST alert
+    fs.appendFileSync(
+      agyLog,
+      JSON.stringify({
+        step_index: 4,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'write_file', args: { ArtifactMetadata: { RequestFeedback: true } } }],
+      }) + '\n'
+    );
+    monitor.scan({ prime: false });
+    assert.equal(alerts.length, 0);
+
+    fakeNow += 3600;
     monitor.scan({ prime: false });
     assert.equal(alerts.length, 1);
     assert.equal(alerts[0].agent, 'agy');
@@ -484,7 +517,7 @@ test('AgentMonitor primes without spam, watches AGY & Gemini CLI updates, and de
     fs.appendFileSync(
       agyLog,
       JSON.stringify({
-        step_index: 3,
+        step_index: 5,
         type: 'PLANNER_RESPONSE',
         status: 'DONE',
         content: '新任务已执行完毕',

@@ -12,7 +12,7 @@ const AGENT_LABELS = {
 
 const VALID_EVENT_TYPES = new Set(['approval_required', 'completed', 'failed']);
 
-const APPROVAL_STATUS_RE = /wait|pending_approval|awaiting_approval|approv|confirm/i;
+const APPROVAL_STATUS_RE = /^(waiting|waiting_for_approval|waiting_for_confirmation|awaiting_approval|awaiting_user|pending_approval|needs_approval|confirming|requires_approval)$/i;
 const RUNNING_TOOL_STATUS_RE = /^(executing|running|scheduled|validating|in_progress|pending)$/i;
 
 function normalizeAgentId(agent) {
@@ -110,15 +110,13 @@ function classifyAgyEntry(entry) {
           dedupToken: `step-${stepIndex}-ask`,
         };
       }
-      if (extractNestedApprovalFlag(tc.args)) {
-        const reason = toolName === 'run_command'
-          ? '请求执行沙箱外命令，需要审批'
-          : '生成了需确认的文档或计划，等待审批';
+      if ((toolName === 'write_file' || toolName === 'edit_file') && extractNestedApprovalFlag(tc.args)) {
         return {
           kind: 'alert',
           eventType: 'approval_required',
+          needsGrace: true,
           stepIndex,
-          summary: reason,
+          summary: '生成了需确认的文档或计划，等待审批',
           dedupToken: `step-${stepIndex}-${toolName}`,
         };
       }
@@ -361,6 +359,7 @@ class AgentMonitor {
     pollIntervalMs = 2000,
     activeWindowMs = 15 * 60 * 1000,
     cooldownMs = 4000,
+    approvalGraceMs = 3500,
     agyBrainDirs,
     geminiTmpDir,
     nowFn = () => Date.now(),
@@ -369,6 +368,7 @@ class AgentMonitor {
     this.pollIntervalMs = pollIntervalMs;
     this.activeWindowMs = activeWindowMs;
     this.cooldownMs = cooldownMs;
+    this.approvalGraceMs = approvalGraceMs;
     this.nowFn = nowFn;
 
     const home = os.homedir();
@@ -377,6 +377,7 @@ class AgentMonitor {
       : [
           path.join(home, '.gemini', 'antigravity-cli', 'brain'),
           path.join(home, '.gemini', 'antigravity', 'brain'),
+          path.join(home, '.gemini', 'antigravity-ide', 'brain'),
         ];
     this.geminiTmpDir = typeof geminiTmpDir === 'string'
       ? geminiTmpDir
@@ -531,12 +532,32 @@ class AgentMonitor {
 
         const prev = this.agyStates.get(transcriptPath);
         if (prev && stat.size === prev.size && stat.mtimeMs === prev.mtimeMs) {
+          if (!prime && prev.pendingApproval) {
+            this._flushPendingAgyApproval(prev, sessionId, now);
+          }
           continue;
         }
 
         this._inspectAgyTranscript(transcriptPath, sessionId, stat, { prime });
       }
     }
+  }
+
+  _flushPendingAgyApproval(state, sessionId, now) {
+    const pending = state.pendingApproval;
+    if (!pending) return;
+    if (now - pending.detectedAt < this.approvalGraceMs) return;
+
+    state.pendingApproval = null;
+    this.ingestEvent({
+      agent: 'agy',
+      sessionId,
+      eventType: pending.eventType,
+      title: state.lastTitle || 'Antigravity 会话',
+      summary: pending.summary,
+      dedupToken: pending.dedupToken,
+      source: 'watcher',
+    });
   }
 
   _inspectAgyTranscript(filePath, sessionId, stat, { prime = false } = {}) {
@@ -546,6 +567,7 @@ class AgentMonitor {
       mtimeMs: 0,
       lastTitle: '',
       lastStepIndex: -1,
+      pendingApproval: null,
     };
 
     const startOffset = stat.size < prev.offset ? 0 : prev.offset;
@@ -580,7 +602,9 @@ class AgentMonitor {
     const consumedBytes = Buffer.byteLength(chunk, 'utf8') - Buffer.byteLength(trailingPartial, 'utf8');
     const nextOffset = prime && readLen > 65536 ? stat.size - Buffer.byteLength(trailingPartial, 'utf8') : startOffset + consumedBytes;
 
-    let latestAlert = null;
+    const now = this.nowFn();
+    let immediateAlert = null;
+
     for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed || !trimmed.startsWith('{')) continue;
@@ -591,17 +615,33 @@ class AgentMonitor {
         continue;
       }
 
+      const stepIndex = Number.isFinite(parsed.step_index) ? parsed.step_index : -1;
+      if (stepIndex > prev.lastStepIndex) {
+        prev.lastStepIndex = stepIndex;
+        // Any subsequent step means a previously pending heuristic approval has moved on
+        if (prev.pendingApproval && stepIndex > prev.pendingApproval.stepIndex) {
+          prev.pendingApproval = null;
+        }
+        if (immediateAlert && immediateAlert.eventType === 'approval_required' && stepIndex > immediateAlert.stepIndex) {
+          immediateAlert = null;
+        }
+      }
+
       const classified = classifyAgyEntry(parsed);
       if (!classified) continue;
-
-      if (classified.stepIndex > prev.lastStepIndex) {
-        prev.lastStepIndex = classified.stepIndex;
-      }
 
       if (classified.kind === 'user_input' && classified.title) {
         prev.lastTitle = classified.title;
       } else if (classified.kind === 'alert') {
-        latestAlert = classified;
+        if (classified.needsGrace && !prime) {
+          prev.pendingApproval = {
+            ...classified,
+            detectedAt: now,
+          };
+        } else {
+          prev.pendingApproval = null;
+          immediateAlert = classified;
+        }
       }
     }
 
@@ -610,16 +650,23 @@ class AgentMonitor {
     prev.mtimeMs = stat.mtimeMs;
     this.agyStates.set(filePath, prev);
 
-    if (!prime && latestAlert) {
+    if (prime) {
+      prev.pendingApproval = null;
+      return;
+    }
+
+    if (immediateAlert) {
       this.ingestEvent({
         agent: 'agy',
         sessionId,
-        eventType: latestAlert.eventType,
+        eventType: immediateAlert.eventType,
         title: prev.lastTitle || 'Antigravity 会话',
-        summary: latestAlert.summary,
-        dedupToken: latestAlert.dedupToken,
+        summary: immediateAlert.summary,
+        dedupToken: immediateAlert.dedupToken,
         source: 'watcher',
       });
+    } else if (prev.pendingApproval) {
+      this._flushPendingAgyApproval(prev, sessionId, now);
     }
   }
 
