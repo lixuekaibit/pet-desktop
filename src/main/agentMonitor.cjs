@@ -216,6 +216,39 @@ function classifyGeminiCliSession(data) {
   return null;
 }
 
+const DEFAULT_IDE_BUNDLE_IDS = {
+  agy: [
+    'com.google.antigravity',
+    'com.microsoft.VSCode',
+    'com.microsoft.VSCodeInsiders',
+    'com.todesktop.230313mzl4w4u92', // Cursor
+    'com.exafunction.windsurf',
+    'dev.zed.Zed',
+    'dev.warp.Warp-Stable',
+    'com.googlecode.iterm2',
+    'com.mitchellh.ghostty',
+    'com.github.wez.wezterm',
+    'net.kovidgoyal.kitty',
+    'org.alacritty',
+    'com.apple.Terminal',
+  ],
+  'gemini-cli': [
+    'com.microsoft.VSCode',
+    'com.microsoft.VSCodeInsiders',
+    'dev.warp.Warp-Stable',
+    'com.googlecode.iterm2',
+    'com.mitchellh.ghostty',
+    'com.github.wez.wezterm',
+    'net.kovidgoyal.kitty',
+    'org.alacritty',
+    'com.apple.Terminal',
+    'com.todesktop.230313mzl4w4u92',
+    'com.exafunction.windsurf',
+    'dev.zed.Zed',
+    'com.google.antigravity',
+  ],
+};
+
 function sanitizeAppName(name) {
   if (!name || typeof name !== 'string') return '';
   const cleaned = name.replace(/[^a-zA-Z0-9 ._-]/g, '').trim();
@@ -226,28 +259,60 @@ function buildFocusAgentAppleScript({ agent = 'agy', targetApp = '' } = {}) {
   const safeTarget = sanitizeAppName(targetApp);
   const normalized = normalizeAgentId(agent);
 
-  const candidates = [];
-  if (safeTarget) candidates.push(safeTarget);
-  if (normalized === 'agy') {
-    candidates.push('Antigravity', 'Warp', 'iTerm2', 'Ghostty', 'WezTerm', 'Terminal', 'Cursor', 'Visual Studio Code');
-  } else {
-    candidates.push('Warp', 'iTerm2', 'Ghostty', 'WezTerm', 'Terminal', 'Cursor', 'Visual Studio Code', 'Antigravity');
-  }
+  const bundleIds = [
+    ...(safeTarget && safeTarget.includes('.') ? [safeTarget] : []),
+    ...(DEFAULT_IDE_BUNDLE_IDS[normalized] || DEFAULT_IDE_BUNDLE_IDS.agy),
+  ];
+  const uniqueBundles = [...new Set(bundleIds)];
+  const bundleListLiteral = uniqueBundles.map((id) => `"${id}"`).join(', ');
 
-  const unique = [...new Set(candidates)];
-  const listLiteral = unique.map((n) => `"${n}"`).join(', ');
+  const appNames = [
+    ...(safeTarget && !safeTarget.includes('.') ? [safeTarget] : []),
+    'Antigravity',
+    'Code',
+    'Cursor',
+    'Windsurf',
+    'Zed',
+    'Warp',
+    'iTerm2',
+    'Ghostty',
+    'WezTerm',
+    'Terminal',
+  ];
+  const uniqueNames = [...new Set(appNames)];
+  const nameListLiteral = uniqueNames.map((n) => `"${n}"`).join(', ');
 
   return `
-set appCandidates to {${listLiteral}}
+set bundleCandidates to {${bundleListLiteral}}
+set nameCandidates to {${nameListLiteral}}
+
+repeat with bid in bundleCandidates
+  set bidText to (bid as text)
+  tell application "System Events"
+    set isRunning to exists (first application process whose bundle identifier is bidText)
+  end tell
+  if isRunning then
+    tell application id bidText
+      try
+        reopen
+      end try
+      activate
+    end tell
+    return bidText
+  end if
+end repeat
+
 tell application "System Events"
   set runningApps to name of every application process
 end tell
-repeat with appName in appCandidates
-  if runningApps contains (appName as text) then
-    tell application (appName as text) to activate
-    return (appName as text)
+repeat with appName in nameCandidates
+  set nameText to (appName as text)
+  if runningApps contains nameText then
+    tell application nameText to activate
+    return nameText
   end if
 end repeat
+
 return "NONE"
 `;
 }

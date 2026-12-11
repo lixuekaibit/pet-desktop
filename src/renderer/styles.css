@@ -236,14 +236,16 @@ body {
 
 .agent-alert {
   position: fixed;
-  top: 10px;
-  left: 12px;
-  right: 12px;
-  padding: 10px 12px;
-  border-radius: 14px;
+  top: 22%;
+  right: 8px;
+  left: auto;
+  width: 196px;
+  max-width: 47%;
+  padding: 8px 10px;
+  border-radius: 12px;
   background: rgba(11, 22, 24, 0.94);
   border: 1px solid rgba(74, 242, 185, 0.52);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.56);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.54);
   backdrop-filter: blur(14px);
   pointer-events: auto;
   z-index: 40;
@@ -271,7 +273,8 @@ body {
 .agent-alert-meta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -354,11 +357,12 @@ body {
 .agent-alert-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .agent-alert-primary {
-  padding: 5px 10px;
+  padding: 4px 9px;
   font-size: 11px;
 }
 

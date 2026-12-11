@@ -233,6 +233,7 @@ async function bootstrap() {
       btnAgentAlertClear.classList.add('hidden');
     }
 
+    hideBubble();
     agentAlertCard.classList.remove('hidden');
     window.petAPI.setIgnoreMouseEvents(false);
     ignoringMouse = false;

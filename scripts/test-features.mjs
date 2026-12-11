@@ -564,6 +564,8 @@ test('AgentAlertQueue prioritizes approvals over completions and supports dismis
   assert.equal(getAlertExpression('completed').expression, 'giggle');
 
   const script = buildFocusAgentAppleScript({ agent: 'agy', targetApp: 'Warp"; evil' });
+  assert.ok(script.includes('"com.microsoft.VSCode"'));
+  assert.ok(script.includes('"com.google.antigravity"'));
   assert.ok(script.includes('"Antigravity"'));
   assert.ok(!script.includes('";'));
 });
