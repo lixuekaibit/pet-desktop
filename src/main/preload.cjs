@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld('petAPI', {
     ipcRenderer.on('pet-command', handler);
     return () => ipcRenderer.removeListener('pet-command', handler);
   },
+  onAgentAlert: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('agent-alert', handler);
+    return () => ipcRenderer.removeListener('agent-alert', handler);
+  },
   setIgnoreMouseEvents: (ignore) => {
     ipcRenderer.send('set-ignore-mouse', Boolean(ignore));
   },
@@ -29,6 +34,8 @@ contextBridge.exposeInMainWorld('petAPI', {
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
   summonGeminiAtScythe: () => ipcRenderer.invoke('summon-gemini-at-scythe'),
   openChrome: () => ipcRenderer.invoke('open-chrome'),
+  focusAgentApp: (opts) => ipcRenderer.invoke('focus-agent-app', opts),
+  getAgentMonitorState: () => ipcRenderer.invoke('get-agent-monitor-state'),
   reportBenchmark: (report) => ipcRenderer.send('benchmark-report', report),
   getMemoryInfo: () => ipcRenderer.invoke('get-memory-info'),
 });

@@ -233,3 +233,158 @@ body {
   color: #77b5a3;
   word-break: break-all;
 }
+
+.agent-alert {
+  position: fixed;
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(11, 22, 24, 0.94);
+  border: 1px solid rgba(74, 242, 185, 0.52);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(14px);
+  pointer-events: auto;
+  z-index: 40;
+  animation: agentAlertPop 0.22s ease-out;
+}
+
+.agent-alert.is-approval {
+  border-color: rgba(255, 186, 66, 0.85);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6), 0 0 18px rgba(255, 176, 46, 0.24);
+}
+
+.agent-alert.is-failed {
+  border-color: rgba(255, 108, 108, 0.8);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6), 0 0 16px rgba(255, 96, 96, 0.2);
+}
+
+.agent-alert-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.agent-alert-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-alert-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3cf2b2;
+  box-shadow: 0 0 8px #3cf2b2;
+  flex-shrink: 0;
+}
+
+.agent-alert.is-approval .agent-alert-dot {
+  background: #ffba42;
+  box-shadow: 0 0 10px #ffba42;
+  animation: agentDotPulse 1.2s ease-in-out infinite;
+}
+
+.agent-alert.is-failed .agent-alert-dot {
+  background: #ff6c6c;
+  box-shadow: 0 0 10px #ff6c6c;
+}
+
+.agent-alert-type {
+  font-size: 12px;
+  font-weight: 700;
+  color: #8bf7d3;
+  white-space: nowrap;
+}
+
+.agent-alert.is-approval .agent-alert-type {
+  color: #ffd07a;
+}
+
+.agent-alert.is-failed .agent-alert-type {
+  color: #ff9c9c;
+}
+
+.agent-alert-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(24, 58, 52, 0.85);
+  border: 1px solid rgba(110, 235, 195, 0.28);
+  font-size: 10px;
+  color: #c8f7e6;
+  white-space: nowrap;
+}
+
+.agent-alert-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 186, 66, 0.18);
+  border: 1px solid rgba(255, 186, 66, 0.45);
+  font-size: 10px;
+  color: #ffe0a3;
+  white-space: nowrap;
+}
+
+.agent-alert-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f4fffb;
+  margin-bottom: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-alert-summary {
+  font-size: 11px;
+  line-height: 1.45;
+  color: #bfe8da;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.agent-alert-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-alert-primary {
+  padding: 5px 10px;
+  font-size: 11px;
+}
+
+.agent-alert.is-approval .agent-alert-primary {
+  background: linear-gradient(135deg, #f29d2c, #c96f12);
+}
+
+@keyframes agentAlertPop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agentDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.25);
+  }
+}

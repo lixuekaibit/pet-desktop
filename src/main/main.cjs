@@ -13,16 +13,23 @@ const {
 const { createLocalServer } = require('./server.cjs');
 const { summonGeminiAtScythe } = require('./geminiBridge.cjs');
 const { openOrShowChrome } = require('./chromeBridge.cjs');
+const { AgentMonitor, focusAgentApp } = require('./agentMonitor.cjs');
+
+// Allow Web Audio alert chimes to play immediately even before clicking the transparent pet window
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const IS_BENCHMARK = process.env.PET_BENCHMARK === '1';
 
 let mainWindow = null;
 let tray = null;
 let localServer = null;
+let agentMonitor = null;
 let cursorTimer = null;
 let currentScale = 1.0;
 let clickThroughEnabled = true;
 let hoverGestureEnabled = true;
+let agentMonitorEnabled = true;
+let agentSoundEnabled = true;
 
 const BASE_SIZE = 440;
 
@@ -86,6 +93,66 @@ function buildMenuTemplate() {
         { label: '标准 (100%)', type: 'radio', checked: Math.abs(currentScale - 1.0) < 0.05, click: () => resizeWindow(1.0) },
         { label: '大 (125%)', type: 'radio', checked: Math.abs(currentScale - 1.25) < 0.05, click: () => resizeWindow(1.25) },
         { label: '超大 (150%)', type: 'radio', checked: Math.abs(currentScale - 1.5) < 0.05, click: () => resizeWindow(1.5) },
+      ],
+    },
+    { type: 'separator' },
+    {
+      label: '监视本地 Agents (AGY / Gemini CLI)',
+      type: 'checkbox',
+      checked: agentMonitorEnabled,
+      click: (item) => {
+        agentMonitorEnabled = item.checked;
+        if (agentMonitor) agentMonitor.setEnabled(agentMonitorEnabled);
+      },
+    },
+    {
+      label: 'Agent 提醒提示音',
+      type: 'checkbox',
+      checked: agentSoundEnabled,
+      click: (item) => {
+        agentSoundEnabled = item.checked;
+        sendCommand('set-agent-sound', { enabled: agentSoundEnabled });
+      },
+    },
+    {
+      label: '测试 Agent 提醒',
+      submenu: [
+        {
+          label: '模拟 AGY 需要审批',
+          click: () => {
+            if (!agentMonitor) return;
+            agentMonitor.ingestEvent(
+              {
+                agent: 'agy',
+                eventType: 'approval_required',
+                sessionId: `mock-agy-${Date.now()}`,
+                title: 'Antigravity 命令审批',
+                summary: '请求执行沙箱外命令，需要你的确认',
+                source: 'mock',
+                force: true,
+              },
+              { bypassEnabled: true }
+            );
+          },
+        },
+        {
+          label: '模拟 Gemini CLI 任务完成',
+          click: () => {
+            if (!agentMonitor) return;
+            agentMonitor.ingestEvent(
+              {
+                agent: 'gemini-cli',
+                eventType: 'completed',
+                sessionId: `mock-gemini-${Date.now()}`,
+                title: 'Gemini CLI 任务',
+                summary: '代码修改已完成并通过本地测试',
+                source: 'mock',
+                force: true,
+              },
+              { bypassEnabled: true }
+            );
+          },
+        },
       ],
     },
     { type: 'separator' },
@@ -242,6 +309,13 @@ ipcMain.handle('summon-gemini-at-scythe', async () => {
 
 ipcMain.handle('open-chrome', async () => openOrShowChrome());
 
+ipcMain.handle('focus-agent-app', async (_e, opts) => focusAgentApp(opts || {}));
+
+ipcMain.handle('get-agent-monitor-state', () => ({
+  ...(agentMonitor ? agentMonitor.getStatus() : { enabled: agentMonitorEnabled, recentAlerts: [] }),
+  soundEnabled: agentSoundEnabled,
+}));
+
 ipcMain.handle('get-memory-info', () => {
   const mem = process.memoryUsage();
   const appMetrics = app.getAppMetrics();
@@ -269,6 +343,17 @@ app.whenReady().then(async () => {
     app.dock.hide();
   }
 
+  agentMonitor = new AgentMonitor({
+    onAlert: (alert) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('agent-alert', alert);
+      }
+      if (localServer) {
+        localServer.broadcast({ type: 'agent_alert', ...alert });
+      }
+    },
+  });
+
   localServer = await createLocalServer({
     port: IS_BENCHMARK ? 0 : 17890,
     onEvent: (evt) => {
@@ -276,7 +361,13 @@ app.whenReady().then(async () => {
         mainWindow.webContents.send('server-event', evt);
       }
     },
+    onAgentEvent: (payload) => agentMonitor.ingestEvent(payload),
+    getAgentStatus: () => agentMonitor.getStatus(),
   });
+
+  if (!IS_BENCHMARK) {
+    agentMonitor.start();
+  }
 
   createWindow();
   createTray();
@@ -291,6 +382,7 @@ app.whenReady().then(async () => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   if (cursorTimer) clearInterval(cursorTimer);
+  if (agentMonitor) agentMonitor.stop();
   if (localServer) localServer.close();
 });
 

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import { PetStateMachine } from '../src/renderer/stateMachine.js';
 import {
@@ -9,6 +12,11 @@ import {
   HoverGestureController,
 } from '../src/renderer/gestureRecognizer.js';
 import {
+  AgentAlertQueue,
+  getAlertExpression,
+  getAlertPriority,
+} from '../src/renderer/agentAlerts.js';
+import {
   DEFAULT_GESTURE_ANIMATION,
   GESTURE_TASK_MAPPINGS,
   getGestureMapping,
@@ -17,6 +25,12 @@ import {
 
 const require = createRequire(import.meta.url);
 const { CHROME_BUNDLE_ID, buildChromeAppleScript } = require('../src/main/chromeBridge.cjs');
+const {
+  AgentMonitor,
+  classifyAgyEntry,
+  classifyGeminiCliSession,
+  buildFocusAgentAppleScript,
+} = require('../src/main/agentMonitor.cjs');
 
 let passed = 0;
 let failed = 0;
@@ -321,6 +335,237 @@ test('gestureMappings enforces lantern summon animation on all mapped gestures',
   const triangle = getGestureMapping('triangle');
   assert.equal(triangle?.taskId, 'open-chrome');
   assert.equal(getGestureMappingByCommand('open-chrome')?.gesture, 'triangle');
+});
+
+// --- 5. agentMonitor.cjs & agentAlerts.js ---
+
+test('classifyAgyEntry detects user title, approval triggers, and completion', () => {
+  const userEntry = classifyAgyEntry({
+    step_index: 0,
+    type: 'USER_INPUT',
+    status: 'DONE',
+    content: '<USER_REQUEST>\n帮我重构监控模块\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
+  });
+  assert.equal(userEntry?.kind, 'user_input');
+  assert.equal(userEntry?.title, '帮我重构监控模块');
+
+  const bypassApproval = classifyAgyEntry({
+    step_index: 3,
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    tool_calls: [{ name: 'run_command', args: { CommandLine: '"git checkout -b x"', BypassSandbox: 'true' } }],
+  });
+  assert.equal(bypassApproval?.eventType, 'approval_required');
+
+  const askApproval = classifyAgyEntry({
+    step_index: 4,
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    tool_calls: [{ name: 'ask_question', args: { questions: '[]' } }],
+  });
+  assert.equal(askApproval?.eventType, 'approval_required');
+
+  const feedbackApproval = classifyAgyEntry({
+    step_index: 5,
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    tool_calls: [{ name: 'write_file', args: { ArtifactMetadata: { RequestFeedback: true } } }],
+  });
+  assert.equal(feedbackApproval?.eventType, 'approval_required');
+
+  const completed = classifyAgyEntry({
+    step_index: 6,
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    content: '所有改动已完成并通过测试。',
+  });
+  assert.equal(completed?.eventType, 'completed');
+  assert.ok(completed?.summary.includes('所有改动已完成'));
+});
+
+test('classifyGeminiCliSession distinguishes running, approval_required, and completed', () => {
+  const running = classifyGeminiCliSession({
+    sessionId: 'g-1',
+    messages: [
+      { id: 'm1', type: 'user', content: '运行单元测试' },
+      { id: 'm2', type: 'gemini', content: '', toolCalls: [{ id: 'tc1', name: 'run_shell_command', status: 'executing' }] },
+    ],
+  });
+  assert.equal(running, null);
+
+  const awaiting = classifyGeminiCliSession({
+    sessionId: 'g-1',
+    messages: [
+      { id: 'm1', type: 'user', content: '运行单元测试' },
+      { id: 'm2', type: 'gemini', content: '', toolCalls: [{ id: 'tc1', name: 'run_shell_command', status: 'awaiting_approval' }] },
+    ],
+  });
+  assert.equal(awaiting?.eventType, 'approval_required');
+  assert.ok(awaiting?.summary.includes('run_shell_command'));
+
+  const done = classifyGeminiCliSession({
+    sessionId: 'g-1',
+    messages: [
+      { id: 'm1', type: 'user', content: '运行单元测试' },
+      {
+        id: 'm2',
+        type: 'gemini',
+        content: '全部测试均已通过',
+        toolCalls: [{ id: 'tc1', name: 'run_shell_command', status: 'success' }],
+      },
+    ],
+  });
+  assert.equal(done?.eventType, 'completed');
+  assert.equal(done?.title, '运行单元测试');
+});
+
+test('AgentMonitor primes without spam, watches AGY & Gemini CLI updates, and deduplicates', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pet-agent-monitor-'));
+  try {
+    const agyBrain = path.join(tmpRoot, 'agy-brain');
+    const agyLogDir = path.join(agyBrain, 'conv-1', '.system_generated', 'logs');
+    fs.mkdirSync(agyLogDir, { recursive: true });
+    const agyLog = path.join(agyLogDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      agyLog,
+      [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>旧任务</USER_REQUEST>' }),
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: '历史完成回复' }),
+      ].join('\n') + '\n'
+    );
+
+    const geminiTmp = path.join(tmpRoot, 'gemini-tmp');
+    const geminiChats = path.join(geminiTmp, 'proj-a', 'chats');
+    fs.mkdirSync(geminiChats, { recursive: true });
+    const geminiSession = path.join(geminiChats, 'session-1.json');
+    fs.writeFileSync(
+      geminiSession,
+      JSON.stringify({
+        sessionId: 'gem-1',
+        messages: [
+          { id: 'u1', type: 'user', content: '历史提问' },
+          { id: 'a1', type: 'gemini', content: '历史回答' },
+        ],
+      })
+    );
+
+    let fakeNow = Date.now();
+    const alerts = [];
+    const monitor = new AgentMonitor({
+      agyBrainDirs: [agyBrain],
+      geminiTmpDir: geminiTmp,
+      cooldownMs: 3000,
+      nowFn: () => fakeNow,
+      onAlert: (alert) => alerts.push(alert),
+    });
+
+    // Initial prime must not fire historical alerts
+    monitor.scan({ prime: true });
+    assert.equal(alerts.length, 0);
+
+    // Append new AGY approval request
+    fs.appendFileSync(
+      agyLog,
+      JSON.stringify({
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: '"npm publish"', BypassSandbox: 'true' } }],
+      }) + '\n'
+    );
+    monitor.scan({ prime: false });
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].agent, 'agy');
+    assert.equal(alerts[0].eventType, 'approval_required');
+    assert.equal(alerts[0].title, '旧任务');
+
+    // Append AGY completion
+    fakeNow += 5000;
+    fs.appendFileSync(
+      agyLog,
+      JSON.stringify({
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        content: '新任务已执行完毕',
+      }) + '\n'
+    );
+    monitor.scan({ prime: false });
+    assert.equal(alerts.length, 2);
+    assert.equal(alerts[1].eventType, 'completed');
+
+    // Update Gemini CLI session to awaiting_approval
+    fakeNow += 5000;
+    fs.writeFileSync(
+      geminiSession,
+      JSON.stringify({
+        sessionId: 'gem-1',
+        messages: [
+          { id: 'u1', type: 'user', content: '历史提问' },
+          { id: 'a1', type: 'gemini', content: '历史回答' },
+          { id: 'u2', type: 'user', content: '安装依赖' },
+          { id: 'a2', type: 'gemini', content: '', toolCalls: [{ id: 'tc2', name: 'shell', status: 'awaiting_approval' }] },
+        ],
+      })
+    );
+    const futureTime = new Date(fakeNow + 2000);
+    fs.utimesSync(geminiSession, futureTime, futureTime);
+    monitor.scan({ prime: false });
+    assert.equal(alerts.length, 3);
+    assert.equal(alerts[2].agent, 'gemini-cli');
+    assert.equal(alerts[2].eventType, 'approval_required');
+
+    // Cooldown rejects duplicate API event for same session & eventType
+    const dupRes = monitor.ingestEvent({
+      agent: 'gemini-cli',
+      sessionId: 'gem-1',
+      eventType: 'approval_required',
+      title: '重复事件',
+    });
+    assert.equal(dupRes.accepted, false);
+    assert.equal(dupRes.reason, 'cooldown');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('AgentAlertQueue prioritizes approvals over completions and supports dismiss', () => {
+  const queue = new AgentAlertQueue();
+  queue.enqueue({
+    id: 'a1',
+    agent: 'gemini-cli',
+    sessionId: 's1',
+    eventType: 'completed',
+    title: '完成任务',
+    timestamp: 2000,
+  });
+  queue.enqueue({
+    id: 'a2',
+    agent: 'agy',
+    sessionId: 's2',
+    eventType: 'approval_required',
+    title: '需要审批',
+    timestamp: 1000,
+  });
+
+  assert.equal(getAlertPriority('approval_required') > getAlertPriority('completed'), true);
+  assert.equal(queue.getCount(), 2);
+  assert.equal(queue.getActive()?.id, 'a2');
+
+  queue.dismiss('a2');
+  assert.equal(queue.getCount(), 1);
+  assert.equal(queue.getActive()?.id, 'a1');
+
+  queue.dismissAll();
+  assert.equal(queue.getCount(), 0);
+  assert.equal(queue.getActive(), null);
+
+  assert.equal(getAlertExpression('approval_required').expression, 'confused');
+  assert.equal(getAlertExpression('completed').expression, 'giggle');
+
+  const script = buildFocusAgentAppleScript({ agent: 'agy', targetApp: 'Warp"; evil' });
+  assert.ok(script.includes('"Antigravity"'));
+  assert.ok(!script.includes('";'));
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
