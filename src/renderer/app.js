@@ -4,6 +4,11 @@ import { CameraEmotionBridge } from './emotionBridge.js';
 import { TaskRunner } from './taskRunner.js';
 import { HoverGestureController } from './gestureRecognizer.js';
 import {
+  AgentAlertQueue,
+  getAlertExpression,
+  playAgentAlertSound,
+} from './agentAlerts.js';
+import {
   DEFAULT_GESTURE_ANIMATION,
   GESTURE_TASK_MAPPINGS,
   getGestureMappingByCommand,
@@ -17,6 +22,16 @@ const taskPanel = document.getElementById('task-panel');
 const taskForm = document.getElementById('task-form');
 const taskInput = document.getElementById('task-input');
 const debugPanel = document.getElementById('debug-panel');
+const agentAlertCard = document.getElementById('agent-alert-card');
+const agentAlertType = document.getElementById('agent-alert-type');
+const agentAlertAgent = document.getElementById('agent-alert-agent');
+const agentAlertCount = document.getElementById('agent-alert-count');
+const agentAlertTitle = document.getElementById('agent-alert-title');
+const agentAlertSummary = document.getElementById('agent-alert-summary');
+const btnAgentAlertFocus = document.getElementById('btn-agent-alert-focus');
+const btnAgentAlertDismiss = document.getElementById('btn-agent-alert-dismiss');
+const btnAgentAlertClear = document.getElementById('btn-agent-alert-clear');
+const btnAgentAlertClose = document.getElementById('btn-agent-alert-close');
 
 const mFps = document.getElementById('m-fps');
 const mMs = document.getElementById('m-ms');
@@ -175,7 +190,115 @@ async function bootstrap() {
   let dragMoved = false;
 
   const isOverlayOpen = () =>
-    !taskPanel.classList.contains('hidden') || !debugPanel.classList.contains('hidden');
+    !taskPanel.classList.contains('hidden') ||
+    !debugPanel.classList.contains('hidden') ||
+    !agentAlertCard.classList.contains('hidden');
+
+  const agentAlertQueue = new AgentAlertQueue();
+  let agentSoundEnabled = true;
+
+  if (window.petAPI.getAgentMonitorState) {
+    window.petAPI.getAgentMonitorState().then((st) => {
+      if (st && typeof st.soundEnabled === 'boolean') {
+        agentSoundEnabled = st.soundEnabled;
+      }
+    }).catch(() => {});
+  }
+
+  function renderAgentAlert() {
+    const { active, count } = agentAlertQueue.getSnapshot();
+    if (!active) {
+      agentAlertCard.classList.add('hidden');
+      agentAlertCard.classList.remove('is-approval', 'is-failed');
+      return;
+    }
+
+    const isApproval = active.eventType === 'approval_required';
+    const isFailed = active.eventType === 'failed';
+
+    agentAlertCard.classList.toggle('is-approval', isApproval);
+    agentAlertCard.classList.toggle('is-failed', isFailed);
+    agentAlertType.textContent = isApproval ? '需要审批' : isFailed ? '执行异常' : '任务完成';
+    agentAlertAgent.textContent = active.agentLabel || active.agent || 'Agent';
+    agentAlertTitle.textContent = active.title || '本地 Agent 通知';
+    agentAlertSummary.textContent = active.summary || '';
+    btnAgentAlertFocus.textContent = isApproval ? '去审批' : '去查看';
+
+    if (count > 1) {
+      agentAlertCount.textContent = `待处理 ${count}`;
+      agentAlertCount.classList.remove('hidden');
+      btnAgentAlertClear.classList.remove('hidden');
+    } else {
+      agentAlertCount.classList.add('hidden');
+      btnAgentAlertClear.classList.add('hidden');
+    }
+
+    hideBubble();
+    agentAlertCard.classList.remove('hidden');
+    window.petAPI.setIgnoreMouseEvents(false);
+    ignoringMouse = false;
+  }
+
+  function handleIncomingAgentAlert(alert) {
+    if (!alert || isBenchmark) return;
+    agentAlertQueue.enqueue(alert);
+    renderAgentAlert();
+
+    const expr = getAlertExpression(alert.eventType);
+    stateMachine.setExpression(expr.expression, {
+      priority: expr.priority,
+      source: expr.source,
+      durationMs: expr.durationMs,
+    });
+
+    if (agentSoundEnabled) {
+      playAgentAlertSound(alert.eventType);
+    }
+  }
+
+  btnAgentAlertFocus.addEventListener('click', async () => {
+    const active = agentAlertQueue.getActive();
+    if (!active) return;
+    agentAlertQueue.dismiss(active.id);
+    renderAgentAlert();
+    if (window.petAPI.focusAgentApp) {
+      const res = await window.petAPI.focusAgentApp({
+        agent: active.agent,
+        targetApp: active.targetApp,
+      });
+      if (res && !res.ok && res.message) {
+        showBubble(res.message, 2600);
+      }
+    }
+  });
+
+  const dismissCurrentAlert = () => {
+    const active = agentAlertQueue.getActive();
+    if (!active) return;
+    agentAlertQueue.dismiss(active.id);
+    renderAgentAlert();
+  };
+
+  btnAgentAlertDismiss.addEventListener('click', dismissCurrentAlert);
+  btnAgentAlertClose.addEventListener('click', dismissCurrentAlert);
+  btnAgentAlertClear.addEventListener('click', () => {
+    agentAlertQueue.dismissAll();
+    renderAgentAlert();
+  });
+
+  if (window.petAPI.onAgentAlert) {
+    window.petAPI.onAgentAlert((alert) => {
+      handleIncomingAgentAlert(alert);
+    });
+  }
+
+  if (window.petAPI.onAgentAlertResolve) {
+    window.petAPI.onAgentAlertResolve((resolved) => {
+      if (!resolved || !resolved.id) return;
+      agentAlertQueue.dismiss(resolved.id);
+      renderAgentAlert();
+    });
+  }
 
   window.petAPI.onCursorMove((pos) => {
     scene.setGlobalCursor(pos);
@@ -314,6 +437,32 @@ async function bootstrap() {
     });
   });
 
+  document.getElementById('btn-dbg-agent-approval').addEventListener('click', () => {
+    handleIncomingAgentAlert({
+      id: `dbg-approval-${Date.now()}`,
+      agent: 'agy',
+      agentLabel: 'Antigravity',
+      eventType: 'approval_required',
+      sessionId: `dbg-agy-${Date.now()}`,
+      title: 'Antigravity 命令审批',
+      summary: '请求执行沙箱外命令，需要你的确认',
+      timestamp: Date.now(),
+    });
+  });
+
+  document.getElementById('btn-dbg-agent-complete').addEventListener('click', () => {
+    handleIncomingAgentAlert({
+      id: `dbg-complete-${Date.now()}`,
+      agent: 'gemini-cli',
+      agentLabel: 'Gemini CLI',
+      eventType: 'completed',
+      sessionId: `dbg-gemini-${Date.now()}`,
+      title: 'Gemini CLI 任务',
+      summary: '代码修改已完成并通过本地测试',
+      timestamp: Date.now(),
+    });
+  });
+
   // External HTTP / WebSocket server events
   window.petAPI.onServerEvent((evt) => {
     if (!evt || !evt.type) return;
@@ -368,6 +517,8 @@ async function bootstrap() {
       gestureController.setEnabled(Boolean(payload.enabled));
     } else if (command === 'set-click-through') {
       clickThroughEnabled = Boolean(payload.enabled);
+    } else if (command === 'set-agent-sound') {
+      agentSoundEnabled = Boolean(payload.enabled);
     } else {
       const mapping = getGestureMappingByCommand(command);
       if (mapping) {

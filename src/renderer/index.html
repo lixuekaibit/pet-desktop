@@ -16,6 +16,26 @@
       <span id="status-text"></span>
     </div>
 
+    <!-- Local Agent Alert Card (Option A: In-Window Overlay) -->
+    <div id="agent-alert-card" class="agent-alert hidden" role="alertdialog" aria-live="assertive">
+      <div class="agent-alert-header">
+        <div class="agent-alert-meta">
+          <span id="agent-alert-dot" class="agent-alert-dot"></span>
+          <span id="agent-alert-type" class="agent-alert-type">任务完成</span>
+          <span id="agent-alert-agent" class="agent-alert-tag">Antigravity</span>
+          <span id="agent-alert-count" class="agent-alert-count hidden"></span>
+        </div>
+        <button id="btn-agent-alert-close" class="icon-btn" title="关闭">×</button>
+      </div>
+      <div id="agent-alert-title" class="agent-alert-title"></div>
+      <div id="agent-alert-summary" class="agent-alert-summary"></div>
+      <div class="agent-alert-actions">
+        <button id="btn-agent-alert-focus" class="primary-btn agent-alert-primary">去查看</button>
+        <button id="btn-agent-alert-dismiss" class="chip">知道了</button>
+        <button id="btn-agent-alert-clear" class="chip hidden">全部忽略</button>
+      </div>
+    </div>
+
     <!-- Lightweight Task Input Panel -->
     <div id="task-panel" class="panel hidden">
       <div class="panel-header">
@@ -76,6 +96,11 @@
         <button class="chip" data-cam="confused">皱眉→困惑</button>
         <button class="chip" data-cam="tired">疲惫→休息</button>
         <button class="chip" data-cam="angry">生气→生气</button>
+      </div>
+      <div class="section-label">模拟本地 Agent 提醒</div>
+      <div class="btn-grid">
+        <button class="chip" id="btn-dbg-agent-approval">AGY 审批提醒</button>
+        <button class="chip" id="btn-dbg-agent-complete">Gemini 完成提醒</button>
       </div>
       <div class="api-hint" id="api-hint">API: http://127.0.0.1:17890</div>
     </div>
