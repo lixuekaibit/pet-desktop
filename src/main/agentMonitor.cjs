@@ -15,6 +15,52 @@ const VALID_EVENT_TYPES = new Set(['approval_required', 'completed', 'failed']);
 const APPROVAL_STATUS_RE = /^(waiting|waiting_for_approval|waiting_for_confirmation|awaiting_approval|awaiting_user|pending_approval|needs_approval|confirming|requires_approval)$/i;
 const RUNNING_TOOL_STATUS_RE = /^(executing|running|scheduled|validating|in_progress|pending)$/i;
 
+const AGY_SURFACING_RE = /Surfacing tool confirmation:\s*"([^"]+)"\s+at step\s+(\d+)/i;
+const AGY_RESPONDING_RE = /Responding to tool confirmation:.*?stepIdx=(\d+)/i;
+const AGY_CONFIRM_DONE_RE = /Tool confirmation for conversation\s+([a-f0-9-]+)\s+step\s+(\d+)/i;
+const AGY_CONV_ID_RE = /(?:convID=|conversation\s+)([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i;
+
+function parseAgyCliLogLine(line) {
+  if (!line || typeof line !== 'string') return null;
+
+  const convMatch = line.match(AGY_CONV_ID_RE);
+  const convId = convMatch ? convMatch[1] : '';
+
+  const surfMatch = line.match(AGY_SURFACING_RE);
+  if (surfMatch) {
+    return {
+      kind: 'surfacing',
+      toolName: surfMatch[1],
+      stepIdx: Number(surfMatch[2]),
+      convId,
+    };
+  }
+
+  const respMatch = line.match(AGY_RESPONDING_RE);
+  if (respMatch) {
+    return {
+      kind: 'resolved',
+      stepIdx: Number(respMatch[1]),
+      convId,
+    };
+  }
+
+  const doneMatch = line.match(AGY_CONFIRM_DONE_RE);
+  if (doneMatch) {
+    return {
+      kind: 'resolved',
+      stepIdx: Number(doneMatch[2]),
+      convId: doneMatch[1] || convId,
+    };
+  }
+
+  if (convId) {
+    return { kind: 'context', convId };
+  }
+
+  return null;
+}
+
 function normalizeAgentId(agent) {
   const raw = String(agent || 'custom').trim().toLowerCase();
   if (raw === 'antigravity' || raw === 'agy') return 'agy';
@@ -356,15 +402,18 @@ function focusAgentApp({ agent = 'agy', targetApp = '' } = {}) {
 class AgentMonitor {
   constructor({
     onAlert,
+    onResolve,
     pollIntervalMs = 2000,
     activeWindowMs = 15 * 60 * 1000,
     cooldownMs = 4000,
     approvalGraceMs = 3500,
     agyBrainDirs,
+    agyLogDirs,
     geminiTmpDir,
     nowFn = () => Date.now(),
   } = {}) {
     this.onAlert = typeof onAlert === 'function' ? onAlert : () => {};
+    this.onResolve = typeof onResolve === 'function' ? onResolve : () => {};
     this.pollIntervalMs = pollIntervalMs;
     this.activeWindowMs = activeWindowMs;
     this.cooldownMs = cooldownMs;
@@ -379,6 +428,13 @@ class AgentMonitor {
           path.join(home, '.gemini', 'antigravity', 'brain'),
           path.join(home, '.gemini', 'antigravity-ide', 'brain'),
         ];
+    this.agyLogDirs = Array.isArray(agyLogDirs)
+      ? agyLogDirs
+      : [
+          path.join(home, '.gemini', 'antigravity-cli', 'log'),
+          path.join(home, '.gemini', 'antigravity', 'log'),
+          path.join(home, '.gemini', 'antigravity-ide', 'log'),
+        ];
     this.geminiTmpDir = typeof geminiTmpDir === 'string'
       ? geminiTmpDir
       : path.join(home, '.gemini', 'tmp');
@@ -389,6 +445,8 @@ class AgentMonitor {
 
     // File tracking maps
     this.agyStates = new Map();
+    this.agyLogStates = new Map();
+    this.agyTitles = new Map();
     this.geminiStates = new Map();
 
     // Dedup & history
@@ -501,7 +559,144 @@ class AgentMonitor {
 
   scan({ prime = false } = {}) {
     this._scanAgyDirs({ prime });
+    this._scanAgyCliLogs({ prime });
     this._scanGeminiCliDir({ prime });
+  }
+
+  _scanAgyCliLogs({ prime = false } = {}) {
+    const now = this.nowFn();
+    for (const logDir of this.agyLogDirs) {
+      let entries;
+      try {
+        entries = fs.readdirSync(logDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const dirent of entries) {
+        if (!dirent.isFile() || !/^cli-.*\.log$/i.test(dirent.name)) continue;
+        const fullPath = path.join(logDir, dirent.name);
+
+        let stat;
+        try {
+          stat = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
+
+        if (!prime && now - stat.mtimeMs > this.activeWindowMs && !this.agyLogStates.has(fullPath)) {
+          continue;
+        }
+        if (prime && now - stat.mtimeMs > this.activeWindowMs) {
+          continue;
+        }
+
+        const prev = this.agyLogStates.get(fullPath);
+        if (prev && stat.size === prev.size && stat.mtimeMs === prev.mtimeMs) {
+          continue;
+        }
+
+        this._inspectAgyCliLog(fullPath, dirent.name, stat, { prime });
+      }
+    }
+  }
+
+  _inspectAgyCliLog(filePath, fileName, stat, { prime = false } = {}) {
+    const prev = this.agyLogStates.get(filePath) || {
+      offset: 0,
+      size: 0,
+      mtimeMs: 0,
+      convId: '',
+      activeSteps: new Map(),
+    };
+
+    const startOffset = stat.size < prev.offset ? 0 : prev.offset;
+    const readLen = stat.size - startOffset;
+    if (readLen <= 0) {
+      prev.size = stat.size;
+      prev.mtimeMs = stat.mtimeMs;
+      this.agyLogStates.set(filePath, prev);
+      return;
+    }
+
+    let chunk = '';
+    try {
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        const effectiveStart = prime && readLen > 65536 ? stat.size - 65536 : startOffset;
+        const effectiveLen = stat.size - effectiveStart;
+        const buf = Buffer.alloc(effectiveLen);
+        const bytesRead = fs.readSync(fd, buf, 0, effectiveLen, effectiveStart);
+        chunk = buf.subarray(0, bytesRead).toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return;
+    }
+
+    const lines = chunk.split('\n');
+    const trailingPartial = chunk.endsWith('\n') ? '' : lines.pop() || '';
+    const consumedBytes = Buffer.byteLength(chunk, 'utf8') - Buffer.byteLength(trailingPartial, 'utf8');
+    const nextOffset = prime && readLen > 65536
+      ? stat.size - Buffer.byteLength(trailingPartial, 'utf8')
+      : startOffset + consumedBytes;
+
+    const surfacedInChunk = new Map();
+    const resolvedInChunk = new Set();
+
+    for (const line of lines) {
+      const parsed = parseAgyCliLogLine(line);
+      if (!parsed) continue;
+      if (parsed.convId) {
+        prev.convId = parsed.convId;
+      }
+
+      if (parsed.kind === 'surfacing') {
+        surfacedInChunk.set(parsed.stepIdx, parsed);
+        resolvedInChunk.delete(parsed.stepIdx);
+      } else if (parsed.kind === 'resolved') {
+        surfacedInChunk.delete(parsed.stepIdx);
+        resolvedInChunk.add(parsed.stepIdx);
+      }
+    }
+
+    prev.offset = nextOffset;
+    prev.size = stat.size;
+    prev.mtimeMs = stat.mtimeMs;
+    this.agyLogStates.set(filePath, prev);
+
+    if (prime) return;
+
+    for (const stepIdx of resolvedInChunk) {
+      const activeAlertId = prev.activeSteps.get(stepIdx);
+      if (activeAlertId) {
+        prev.activeSteps.delete(stepIdx);
+        this.onResolve({
+          id: activeAlertId,
+          agent: 'agy',
+          sessionId: prev.convId || fileName,
+          eventType: 'approval_required',
+        });
+      }
+    }
+
+    for (const [stepIdx, info] of surfacedInChunk.entries()) {
+      const sessionId = info.convId || prev.convId || fileName;
+      const title = (sessionId && this.agyTitles.get(sessionId)) || 'Antigravity 审批确认';
+      const res = this.ingestEvent({
+        agent: 'agy',
+        sessionId,
+        eventType: 'approval_required',
+        title,
+        summary: `工具 ${info.toolName} (步骤 ${stepIdx}) 等待你的审批确认`,
+        dedupToken: `cli-confirm-${fileName}-step-${stepIdx}`,
+        source: 'watcher',
+      });
+      if (res && res.accepted && res.alert) {
+        prev.activeSteps.set(stepIdx, res.alert.id);
+      }
+    }
   }
 
   _scanAgyDirs({ prime = false } = {}) {
@@ -632,6 +827,7 @@ class AgentMonitor {
 
       if (classified.kind === 'user_input' && classified.title) {
         prev.lastTitle = classified.title;
+        this.agyTitles.set(sessionId, classified.title);
       } else if (classified.kind === 'alert') {
         if (classified.needsGrace && !prime) {
           prev.pendingApproval = {
@@ -748,6 +944,7 @@ module.exports = {
   getAgentLabel,
   classifyAgyEntry,
   classifyGeminiCliSession,
+  parseAgyCliLogLine,
   buildFocusAgentAppleScript,
   focusAgentApp,
 };

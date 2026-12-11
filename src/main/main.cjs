@@ -352,6 +352,14 @@ app.whenReady().then(async () => {
         localServer.broadcast({ type: 'agent_alert', ...alert });
       }
     },
+    onResolve: (resolved) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('agent-alert-resolve', resolved);
+      }
+      if (localServer) {
+        localServer.broadcast({ type: 'agent_alert_resolve', ...resolved });
+      }
+    },
   });
 
   localServer = await createLocalServer({

@@ -29,6 +29,7 @@ const {
   AgentMonitor,
   classifyAgyEntry,
   classifyGeminiCliSession,
+  parseAgyCliLogLine,
   buildFocusAgentAppleScript,
 } = require('../src/main/agentMonitor.cjs');
 
@@ -601,6 +602,94 @@ test('AgentAlertQueue prioritizes approvals over completions and supports dismis
   assert.ok(script.includes('"com.google.antigravity"'));
   assert.ok(script.includes('"Antigravity"'));
   assert.ok(!script.includes('";'));
+});
+
+test('parseAgyCliLogLine & AgentMonitor detect real AGY Surfacing tool confirmations and auto-resolve', () => {
+  assert.equal(
+    parseAgyCliLogLine('I1211 22:12:51.012573 2451 tool_confirmation_manager.go:221] auto mode: auto-approving file write "Edit" at step 33'),
+    null
+  );
+
+  const surf = parseAgyCliLogLine(
+    'I1211 22:22:08.847975 2451 tool_confirmation_manager.go:278] Surfacing tool confirmation: "Bash" at step 72'
+  );
+  assert.deepEqual(surf, { kind: 'surfacing', toolName: 'Bash', stepIdx: 72, convId: '' });
+
+  const resp = parseAgyCliLogLine(
+    'I1211 22:22:18.341075 198 input_loop.go:1173] Responding to tool confirmation: convID=b697b19a-7066-46ae-a7f5-35af11aa9fe1, stepIdx=72, approved=true'
+  );
+  assert.equal(resp?.kind, 'resolved');
+  assert.equal(resp?.stepIdx, 72);
+  assert.equal(resp?.convId, 'b697b19a-7066-46ae-a7f5-35af11aa9fe1');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pet-agy-clilog-'));
+  try {
+    const logDir = path.join(tmpRoot, 'log');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, 'cli-20261211_215640.log');
+    fs.writeFileSync(
+      logFile,
+      'I1211 22:12:51.012573 2451 tool_confirmation_manager.go:221] auto mode: auto-approving file write "Edit" at step 33\n'
+    );
+
+    const alerts = [];
+    const resolved = [];
+    let fakeNow = Date.now();
+    const monitor = new AgentMonitor({
+      agyBrainDirs: [],
+      agyLogDirs: [logDir],
+      geminiTmpDir: path.join(tmpRoot, 'empty-gemini'),
+      nowFn: () => fakeNow,
+      onAlert: (a) => alerts.push(a),
+      onResolve: (r) => resolved.push(r),
+    });
+
+    // Prime does not emit alerts
+    monitor.scan({ prime: true });
+    assert.equal(alerts.length, 0);
+
+    // Auto-approved line does not emit alerts
+    fs.appendFileSync(
+      logFile,
+      'I1211 22:14:22.859619 2451 tool_confirmation_manager.go:221] auto mode: auto-approving file write "Edit" at step 46\n'
+    );
+    monitor.scan({ prime: false });
+    assert.equal(alerts.length, 0);
+
+    // Real surfacing tool confirmation emits approval_required immediately
+    fs.appendFileSync(
+      logFile,
+      'I1211 22:22:08.847975 2451 tool_confirmation_manager.go:278] Surfacing tool confirmation: "Bash" at step 72\n'
+    );
+    monitor.scan({ prime: false });
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].eventType, 'approval_required');
+    assert.ok(alerts[0].summary.includes('Bash'));
+    assert.ok(alerts[0].summary.includes('72'));
+
+    // Responding to tool confirmation auto-resolves that alert
+    fs.appendFileSync(
+      logFile,
+      'I1211 22:22:18.341075 198 input_loop.go:1173] Responding to tool confirmation: convID=b697b19a-7066-46ae-a7f5-35af11aa9fe1, stepIdx=72, approved=true\n'
+    );
+    monitor.scan({ prime: false });
+    assert.equal(resolved.length, 1);
+    assert.equal(resolved[0].id, alerts[0].id);
+
+    // Surfacing + Responding in the same scan chunk does NOT emit an alert
+    fakeNow += 5000;
+    fs.appendFileSync(
+      logFile,
+      [
+        'I1211 22:23:00.000000 2451 tool_confirmation_manager.go:278] Surfacing tool confirmation: "Edit" at step 80',
+        'I1211 22:23:01.000000 198 input_loop.go:1173] Responding to tool confirmation: convID=b697b19a-7066-46ae-a7f5-35af11aa9fe1, stepIdx=80, approved=true',
+      ].join('\n') + '\n'
+    );
+    monitor.scan({ prime: false });
+    assert.equal(alerts.length, 1);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);

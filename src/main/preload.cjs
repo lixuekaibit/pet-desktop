@@ -22,6 +22,11 @@ contextBridge.exposeInMainWorld('petAPI', {
     ipcRenderer.on('agent-alert', handler);
     return () => ipcRenderer.removeListener('agent-alert', handler);
   },
+  onAgentAlertResolve: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('agent-alert-resolve', handler);
+    return () => ipcRenderer.removeListener('agent-alert-resolve', handler);
+  },
   setIgnoreMouseEvents: (ignore) => {
     ipcRenderer.send('set-ignore-mouse', Boolean(ignore));
   },

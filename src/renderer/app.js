@@ -292,6 +292,14 @@ async function bootstrap() {
     });
   }
 
+  if (window.petAPI.onAgentAlertResolve) {
+    window.petAPI.onAgentAlertResolve((resolved) => {
+      if (!resolved || !resolved.id) return;
+      agentAlertQueue.dismiss(resolved.id);
+      renderAgentAlert();
+    });
+  }
+
   window.petAPI.onCursorMove((pos) => {
     scene.setGlobalCursor(pos);
 
