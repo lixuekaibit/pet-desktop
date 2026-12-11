@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('petAPI', {
   },
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
   summonGeminiAtScythe: () => ipcRenderer.invoke('summon-gemini-at-scythe'),
+  openChrome: () => ipcRenderer.invoke('open-chrome'),
   reportBenchmark: (report) => ipcRenderer.send('benchmark-report', report),
   getMemoryInfo: () => ipcRenderer.invoke('get-memory-info'),
 });
