@@ -1,0 +1,20 @@
+{
+  "name": "pet-desktop",
+  "version": "1.0.0",
+  "description": "Hybrid 3D Desktop Floating Assistant with eye tracking, expressions, lantern task animation, and camera emotion API",
+  "main": "src/main/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "process-assets": "node scripts/process-assets.mjs",
+    "gen-expressions": "node scripts/generate-expressions.mjs",
+    "benchmark": "PET_BENCHMARK=1 electron ."
+  },
+  "dependencies": {
+    "three": "^0.172.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "sharp": "^0.33.5"
+  }
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>桌面浮动助手</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+    <canvas id="gesture-trail" aria-hidden="true"></canvas>
+
+    <!-- Status Speech Bubble -->
+    <div id="status-bubble" class="bubble hidden" role="status">
+      <span id="status-dot" class="dot"></span>
+      <span id="status-text"></span>
+    </div>
+
+    <!-- Lightweight Task Input Panel -->
+    <div id="task-panel" class="panel hidden">
+      <div class="panel-header">
+        <span class="panel-title">下达任务</span>
+        <div class="panel-actions">
+          <button id="btn-demo-task" class="chip" title="演示把玩灯笼动画">演示</button>
+          <button id="btn-close-task" class="icon-btn" title="关闭">×</button>
+        </div>
+      </div>
+      <form id="task-form" class="task-form">
+        <input
+          id="task-input"
+          type="text"
+          placeholder="输入任务指令，回车执行..."
+          autocomplete="off"
+        />
+        <button type="submit" class="primary-btn">执行</button>
+      </form>
+      <details class="api-config">
+        <summary>执行器配置（默认演示模式 / OpenAI 兼容接口）</summary>
+        <div class="config-grid">
+          <select id="cfg-mode">
+            <option value="demo">内置演示模式</option>
+            <option value="openai">OpenAI 兼容 API</option>
+          </select>
+          <input id="cfg-base-url" type="text" placeholder="Base URL" />
+          <input id="cfg-model" type="text" placeholder="Model 名称" />
+          <input id="cfg-api-key" type="password" placeholder="API Key（仅保存在本地）" />
+          <button id="btn-save-cfg" type="button" class="chip">保存配置</button>
+        </div>
+      </details>
+    </div>
+
+    <!-- Toggleable Debug & Camera Emotion Simulator Panel -->
+    <div id="debug-panel" class="panel debug-panel hidden">
+      <div class="panel-header">
+        <span class="panel-title">调试与摄像头模拟</span>
+        <button id="btn-close-debug" class="icon-btn" title="关闭">×</button>
+      </div>
+      <div class="metrics-row">
+        <span>FPS: <strong id="m-fps">--</strong></span>
+        <span>帧耗: <strong id="m-ms">--</strong>ms</span>
+        <span>状态: <strong id="m-state">idle</strong></span>
+      </div>
+      <div class="section-label">直接切换表情</div>
+      <div class="btn-grid">
+        <button class="chip" data-expr="idle">待机</button>
+        <button class="chip" data-expr="giggle">捂嘴笑</button>
+        <button class="chip" data-expr="confused">困惑</button>
+        <button class="chip" data-expr="rest">休息</button>
+        <button class="chip" data-expr="stretch">伸懒腰</button>
+        <button class="chip" data-expr="angry">生气</button>
+        <button class="chip accent" id="btn-dbg-task">把玩灯笼</button>
+      </div>
+      <div class="section-label">模拟摄像头人像情绪输入</div>
+      <div class="btn-grid">
+        <button class="chip" data-cam="happy">微笑→笑</button>
+        <button class="chip" data-cam="confused">皱眉→困惑</button>
+        <button class="chip" data-cam="tired">疲惫→休息</button>
+        <button class="chip" data-cam="angry">生气→生气</button>
+      </div>
+      <div class="api-hint" id="api-hint">API: http://127.0.0.1:17890</div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

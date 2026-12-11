@@ -1,0 +1,15 @@
+node_modules/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.keystore
+*secret*
+*credentials*
+.DS_Store
+*.log
+dist/
+out/
+MEMORY.md
+reaper-cat-nano3.jpg
